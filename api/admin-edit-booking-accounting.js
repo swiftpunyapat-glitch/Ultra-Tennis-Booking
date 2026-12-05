@@ -3,6 +3,7 @@ import { courtQuote } from './_lib/court-quote.js';
 import { financialSnapshot, bookingFinancials, money, storeConfig, resourceError } from '../commerce.js';
 import { manualPaymentApproval } from './_lib/payment-verification.js';
 import { checkedWriteBatch } from './_lib/checked-write-batch.js';
+import { FINAL_ROOM_PASS, finalRoomPassCoversBooking } from './_lib/final-room-pass.js';
 // ════════════════════════════════════════════════════════════════════
 // POST /api/admin-edit-booking-accounting
 // ════════════════════════════════════════════════════════════════════
@@ -214,7 +215,7 @@ function isLiveBookedSlot(slotData, nowMs = Date.now()) {
 }
 
 const ULTRA_PACKAGE_TYPES = new Set([
-  'ultra_starter_3', 'ultra_pass_10', 'ultra_pass_20', 'ultra_10', 'ultra_20',
+  FINAL_ROOM_PASS.packageType, 'ultra_starter_3', 'ultra_pass_10', 'ultra_pass_20', 'ultra_10', 'ultra_20',
 ]);
 const isEventPassBooking = booking => booking?.isEventBooking === true ||
   String(booking?.packageType || booking?.usedPackageType || '') === 'monstr_event_pass';
@@ -2477,6 +2478,12 @@ export async function handleRescheduleAssign({ res, adminName, session, db, book
         const issue = pendingTargetError(bNow, customerUid, newDate, newStartTime, requestedAssign, policy);
         if (issue) throw Object.assign(new Error(issue), { customerPolicy: true });
         if (resourceId !== (bNow.resourceId || RESOURCE_ID)) throw Object.assign(new Error('กรุณาใช้คอร์ตเดิมของรายการนี้'), { customerPolicy: true });
+      } else if (bNow.paymentStatus === 'package' && (bNow.packageType || bNow.usedPackageType) === FINAL_ROOM_PASS.packageType) {
+        const packageId = bNow.usedPackageId || bNow.packageId;
+        const pkgSnap = packageId ? await t.get(db.collection('customer_packages').doc(packageId)) : null;
+        if (!pkgSnap?.exists || !finalRoomPassCoversBooking(pkgSnap.data(), newDate, newStartTime, requestedAssign)) {
+          throw new Error('FINAL_PASS_OUTSIDE_VALIDITY');
+        }
       }
       const currentTotalDur = bookingDurationMin(bNow);
       if (currentTotalDur !== totalDurMin) throw new Error('STALE_DURATION');
@@ -2628,6 +2635,7 @@ export async function handleRescheduleAssign({ res, adminName, session, db, book
       BOOKING_MISSING: [404, 'Booking not found'],
       CANCELLED:       [409, 'Cannot reschedule a cancelled booking'],
       EVENT_PASS_NO_RESCHEDULE: [409, 'Event Pass bookings cannot be rescheduled'],
+      FINAL_PASS_OUTSIDE_VALIDITY: [409, 'วันใหม่ต้องอยู่ภายในวันหมดอายุของแพ็ก 5 ชั่วโมง'],
       STALE_DURATION:  [409, 'Booking duration changed; reload and try again'],
       STALE_BOOKING:   [409, 'รายการนี้ถูกเปลี่ยนแล้ว กรุณาโหลดใหม่ก่อนเลือกเวลา'],
       PARTIAL_REQUIRES_PENDING: [409, 'Partial assignment is allowed only for a pending-reschedule booking'],

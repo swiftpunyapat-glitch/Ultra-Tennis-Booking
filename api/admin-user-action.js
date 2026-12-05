@@ -1,5 +1,6 @@
 import { readStore } from './_lib/store-settings.js';
 import { handleCommerceSettings } from './_lib/commerce-admin.js';
+import { FINAL_ROOM_PASS, finalRoomPassExpiry } from './_lib/final-room-pass.js';
 // ════════════════════════════════════════════════════════════════════
 // POST /api/admin-user-action — Admin user management, package and
 // pricing actions
@@ -534,11 +535,15 @@ async function handleApprovePassPurchase({ req, res, adminName, session }) {
       if (p.issuedPackageId) throw new Error('ALREADY_ISSUED');
       if (p.status === 'rejected' || p.paymentStatus === 'rejected') throw new Error('REJECTED');
       if (p.paymentStatus !== 'pending_review') throw new Error('BAD_STATE');
-      const pkg = ACTIVE_PACKAGES[p.packageType];
+      const isFinalPass = p.packageType === FINAL_ROOM_PASS.packageType;
+      const pkg = isFinalPass ? FINAL_ROOM_PASS : ACTIVE_PACKAGES[p.packageType];
       if (!pkg) throw new Error('UNSUPPORTED_TYPE');
 
       const vFrom = new Date();
-      const vUntil = new Date(vFrom.getTime() + pkg.validityDays * 24 * 60 * 60 * 1000);
+      const purchasedAt = p.firstPaymentSubmittedAt?.toMillis?.() ?? p.slipUploadedAt?.toMillis?.();
+      const expiresAt = isFinalPass ? finalRoomPassExpiry(purchasedAt) : vFrom.getTime() + pkg.validityDays * 86_400_000;
+      if (!Number.isFinite(expiresAt) || expiresAt < vFrom.getTime()) throw new Error('PASS_WINDOW_ENDED');
+      const vUntil = new Date(expiresAt);
       const pkgRef = db.collection('customer_packages').doc();
       t.set(pkgRef, {
         lineUserId: p.lineUserId,
@@ -583,6 +588,7 @@ async function handleApprovePassPurchase({ req, res, adminName, session }) {
       REJECTED:         [409, 'Purchase was rejected'],
       BAD_STATE:        [409, 'Purchase is not awaiting review'],
       UNSUPPORTED_TYPE: [409, 'Unsupported packageType on this purchase'],
+      PASS_WINDOW_ENDED: [409, 'ตรวจสอบวันที่ชำระเงินหรือจัดการคืนเงิน เนื่องจากช่วงใช้แพ็กสิ้นสุดแล้ว'],
     };
     const [code, msg] = map[e.message] || [500, 'Failed to approve purchase'];
     if (code === 500) console.error('[approve_pass_purchase] tx:', e.message);

@@ -4,6 +4,7 @@ import { validateResourceRequest, resourceSlotId, readPricing, readStore, commer
 import { verificationCapabilities } from './_lib/payment-verification.js';
 import { handleAvailabilityDiagnostic } from './_lib/availability-diagnostic.js';
 import { isPending, pendingMinutes, pendingRestriction, pendingOptions, validPendingDate } from './_lib/customer-reschedule.js';
+import { FINAL_ROOM_PASS, finalRoomPassCoversBooking, finalRoomPassIsOnSale } from './_lib/final-room-pass.js';
 // ════════════════════════════════════════════════════════════════════
 // POST /api/booking — customer booking route (Pricing v2)
 // ════════════════════════════════════════════════════════════════════
@@ -568,14 +569,14 @@ export default async function handler(req, res) {
   return res.status(400).json({ ok: false, error: `Unknown action "${body.action}"` });
 }
 
-async function eventPassUser(idToken) {
+async function verifiedCustomerUid(idToken) {
   if (!idToken || typeof idToken !== 'string') return null;
   try { return (await getAdminAuth().verifyIdToken(idToken.trim())).uid || null; }
   catch { return null; }
 }
 
 async function handleCustomerPending(res, body) {
-  const uid = await eventPassUser(body.idToken);
+  const uid = await verifiedCustomerUid(body.idToken);
   if (!uid) return res.status(401).json({ ok: false, error: 'กรุณาเข้าสู่ระบบผ่าน LINE อีกครั้ง' });
   res.setHeader('Cache-Control', 'no-store');
   try {
@@ -634,7 +635,7 @@ async function handleCustomerPending(res, body) {
 async function handleEventPassRedeem(req, res, body) {
   const normalized = normalizeCustomVoucherCode(body.code);
   if (!normalized.ok) return res.status(400).json({ ok: false, code: 'INVALID_CODE', error: 'รูปแบบ Event Code ไม่ถูกต้อง' });
-  const uid = await eventPassUser(body.idToken);
+  const uid = await verifiedCustomerUid(body.idToken);
   if (!uid) return res.status(403).json({ ok: false, code: 'AUTH', error: 'กรุณาเปิดผ่าน LINE เพื่อรับ Event Pass' });
   let db;
   try { db = getAdminDb(); }
@@ -779,7 +780,7 @@ async function handleEventPassRedeem(req, res, body) {
 }
 
 async function handleEventPassStatus(res, body) {
-  const uid = await eventPassUser(body.idToken);
+  const uid = await verifiedCustomerUid(body.idToken);
   if (!uid) return res.status(403).json({ ok: false, code: 'AUTH', error: 'กรุณาเปิดผ่าน LINE' });
   let db;
   try { db = getAdminDb(); }
@@ -801,16 +802,6 @@ async function handleEventPassStatus(res, body) {
     return res.status(500).json({ ok: false, error: 'ไม่สามารถโหลดสถานะ Event Pass ได้' });
   }
 }
-
-// ── Pass self-purchase catalog — SERVER-AUTHORITATIVE prices. Only clearly
-// systematized passes are sellable online; Beginner Coaching ("from ฿4,000",
-// varies by coach) stays contact-admin by business decision.
-const PASS_CATALOG = {
-  ultra_starter_3: { packageName: 'Ultra Starter',       price: 999  },
-  ultra_pass_10:   { packageName: 'Ultra Pass 10 Hours', price: 3100 },
-  ultra_pass_20:   { packageName: 'Ultra Pass 20 Hours', price: 5900 },
-  offpeak:         { packageName: 'Off-Peak Pass',       price: 3600 },
-};
 
 // Security Hotfix 2026-08-04 kill switch. Fails CLOSED: until the flag is
 // explicitly true the endpoint refuses, so Deployment A ships the code
@@ -1616,6 +1607,7 @@ const OFFPEAK_HOURS    = { startHour: 9, endHour: 15 };
 // or recognized by index.html/admin-user-action.js. Coaching types are
 // intentionally absent and unknown values fail closed.
 export const PACKAGE_TYPE_TO_ENTITLEMENT = Object.freeze({
+  [FINAL_ROOM_PASS.packageType]: 'ultra',
   ultra_starter_3: 'ultra',
   ultra_pass_10: 'ultra',
   ultra_pass_20: 'ultra',
@@ -1664,6 +1656,9 @@ export function validatePassAndBuildUpdate({ entitlementType, pkg, uid, dateISO,
 
   const validUntil = pkg.validUntil?.toMillis?.() ?? null;
   if (!validUntil || validUntil < nowMs) throw new Error('PASS_EXPIRED');
+  if (pkg.packageType === FINAL_ROOM_PASS.packageType && !finalRoomPassCoversBooking(pkg, dateISO, startTime, durationMinutes)) {
+    throw new Error('FINAL_PASS_OUTSIDE_VALIDITY');
+  }
 
   const remaining = Number(pkg.remainingMinutes);
   const dow       = dowOfDate(dateISO);
@@ -1725,6 +1720,7 @@ const PASS_ERROR_TEXT = {
   PASS_NOT_OWNED:          'แพ็คเกจนี้ไม่ใช่ของบัญชีนี้',
   PASS_INACTIVE:           'แพ็คเกจไม่พร้อมใช้งาน',
   PASS_EXPIRED:            'แพ็คเกจหมดอายุแล้ว',
+  FINAL_PASS_OUTSIDE_VALIDITY: 'รอบที่เลือกต้องอยู่ภายในวันหมดอายุของแพ็ก 5 ชั่วโมง',
   PASS_INSUFFICIENT:       'ชั่วโมงในแพ็คเกจไม่พอ',
   PASS_WRONG_BRANCH:       'แพ็คเกจนี้ใช้ได้กับสาขาอื่น',
   PASS_WRONG_RESOURCE:     'แพ็คเกจนี้ใช้ได้กับคอร์ทอื่น',
@@ -2057,16 +2053,16 @@ function buildPassBookingResponse({
 
 // pass_catalog — PUBLIC read; enabled:false + empty list while the flag is off.
 async function handlePassCatalog(res) {
+  if (!finalRoomPassIsOnSale()) return res.status(200).json({ ok: true, enabled: false, passes: [] });
   let db;
   try { db = getAdminDb(); }
   catch (e) { console.error('[pass_catalog] DB init:', e.message); return res.status(500).json({ ok: false, error: 'Server error' }); }
   try {
-    if (!(await passSelfPurchaseEnabled(db))) {
+    if (!(await passSelfPurchaseEnabled(db)) || !(await serverPassBookingEnabled(db))) {
       return res.status(200).json({ ok: true, enabled: false, passes: [] });
     }
-    const passes = Object.entries(PASS_CATALOG)
-      .map(([type, p]) => ({ packageType: type, packageName: p.packageName, price: p.price }));
-    return res.status(200).json({ ok: true, enabled: true, passes });
+    const { packageType, packageName, price } = FINAL_ROOM_PASS;
+    return res.status(200).json({ ok: true, enabled: true, passes: [{ packageType, packageName, price }] });
   } catch (e) {
     console.error('[pass_catalog]', e.message);
     return res.status(500).json({ ok: false, error: 'Failed to load catalog' });
@@ -2080,24 +2076,26 @@ async function handleCreatePassPurchase(res, body) {
   const packageType  = typeof body.packageType === 'string' ? body.packageType.trim() : '';
   const customerName = typeof body.customerName === 'string' ? body.customerName.trim() : '';
   const customerPhone= typeof body.customerPhone === 'string' ? body.customerPhone.trim() : '';
-  const lineUserId   = typeof body.lineUserId === 'string' && body.lineUserId ? body.lineUserId : 'guest';
   const lineDisplayName = typeof body.lineDisplayName === 'string' ? body.lineDisplayName : '';
 
-  if (!PASS_CATALOG[packageType]) return res.status(400).json({ ok: false, error: 'Unknown packageType' });
+  if (packageType !== FINAL_ROOM_PASS.packageType || !finalRoomPassIsOnSale()) {
+    return res.status(409).json({ ok: false, error: 'แพ็กนี้ปิดขายแล้ว กรุณาโหลดหน้าใหม่' });
+  }
   if (!customerName)  return res.status(400).json({ ok: false, error: 'customerName is required' });
   if (!customerPhone) return res.status(400).json({ ok: false, error: 'customerPhone is required' });
-  // Pass approval adds the package to this LINE account — guests can't buy.
-  if (lineUserId === 'guest') return res.status(403).json({ ok: false, error: 'กรุณาเปิดผ่าน LINE เพื่อซื้อแพ็กเกจ' });
+  const lineUserId = await verifiedCustomerUid(body.idToken);
+  if (!lineUserId) return res.status(403).json({ ok: false, error: 'กรุณาเปิดผ่าน LINE เพื่อซื้อแพ็กเกจ' });
 
   let db;
   try { db = getAdminDb(); }
   catch (e) { console.error('[create_pass_purchase] DB init:', e.message); return res.status(500).json({ ok: false, error: 'Server error' }); }
 
-  if (!(await passSelfPurchaseEnabled(db))) {
+  if (!(await passSelfPurchaseEnabled(db)) || !(await serverPassBookingEnabled(db))) {
     return res.status(403).json({ ok: false, error: 'การซื้อแพ็กเกจออนไลน์ยังไม่เปิดให้บริการ' });
   }
+  if (!finalRoomPassIsOnSale()) return res.status(409).json({ ok: false, error: 'แพ็กนี้ปิดขายแล้ว' });
 
-  const cat = PASS_CATALOG[packageType];
+  const cat = FINAL_ROOM_PASS;
   const purchaseCode = genPurchaseCode();
   const ref = db.collection('pass_purchases').doc();
   try {

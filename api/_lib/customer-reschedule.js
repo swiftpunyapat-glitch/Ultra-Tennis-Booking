@@ -1,12 +1,13 @@
 import { readPricing } from './store-settings.js';
 import { courtQuote } from './court-quote.js';
 import { bookingFinancials, resourceError, storeConfig, money } from '../../commerce.js';
+import { FINAL_ROOM_PASS, finalRoomPassCoversBooking } from './final-room-pass.js';
 
 export const isPending = b => b?.bookingStatus === 'pending_reschedule' || (b?.bookingStatus === 'rescheduled' && b?.pendingReschedule === true);
 export function pendingMinutes(b) {
   return Number(b.durationMinutes) || Number(b.durationHours) * 60 || 60;
 }
-const courtPasses = new Set(['ultra_starter_3', 'ultra_pass_10', 'ultra_pass_20', 'ultra_10', 'ultra_20']);
+const courtPasses = new Set([FINAL_ROOM_PASS.packageType, 'ultra_starter_3', 'ultra_pass_10', 'ultra_pass_20', 'ultra_10', 'ultra_20']);
 export function pendingRestriction(b, uid) {
   if (!uid || b.lineUserId !== uid) return 'ไม่พบสิทธิ์การจองของคุณ';
   if (!isPending(b) || b.isTest || b.testSessionId || b.deletedAt) return 'รายการนี้ไม่ได้อยู่ระหว่างรอเลื่อนแล้ว กรุณาโหลดใหม่';
@@ -63,7 +64,10 @@ export function pendingTargetError(b, uid, date, time, duration, policy, now = D
     if (!p || p.lineUserId !== uid || p.status !== 'active' || !courtPasses.has(p.packageType)) return 'Pass นี้ไม่พร้อมใช้งาน กรุณาติดต่อแอดมิน';
     const expiry = p.validUntil?.toMillis?.();
     const validFrom = p.validFrom?.toMillis?.() || 0;
-    if (!expiry || start < validFrom || start + duration * 60000 > expiry) return 'วันใหม่ต้องอยู่ภายในอายุ Pass เดิม';
+    const withinExpiry = p.packageType === FINAL_ROOM_PASS.packageType
+      ? finalRoomPassCoversBooking(p, date, time, duration)
+      : expiry && start >= validFrom && start + duration * 60_000 <= expiry;
+    if (!withinExpiry) return 'วันใหม่ต้องอยู่ภายในอายุ Pass เดิม';
   } else {
     const original = bookingFinancials(b);
     // Retain an existing coupon, but do not turn a discounted time band into

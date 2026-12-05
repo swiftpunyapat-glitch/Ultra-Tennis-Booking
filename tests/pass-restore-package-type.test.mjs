@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import { describe, expect, test } from 'vitest';
 import { canonicalPackageType, samePackageType } from '../api/_lib/package-type.js';
+import { FINAL_ROOM_PASS } from '../api/_lib/final-room-pass.js';
 
 const source = readFileSync(new URL('../api/admin-edit-booking-accounting.js', import.meta.url), 'utf8');
 
@@ -11,6 +12,7 @@ function restoreFn() {
   const slice = source.slice(source.indexOf('const ULTRA_PACKAGE_TYPES'), source.indexOf('const slotClaimRef'));
   const context = vm.createContext({
     samePackageType,
+    FINAL_ROOM_PASS,
     bookingDurationMin: booking => Number(booking?.durationMinutes) || 60,
     FieldValue: { serverTimestamp: () => 'ts' },
   });
@@ -27,6 +29,7 @@ describe('pass restore tolerates legacy packageType aliases', () => {
     ['ultra_pass_10', 'ultra_10'],
     ['ultra_pass_20', 'ultra_20'],
     ['ultra_20', 'ultra_pass_20'],
+    [FINAL_ROOM_PASS.packageType, FINAL_ROOM_PASS.packageType],
   ])('package %s restores a booking stored as %s', (pkgType, bookingType) => {
     const restore = restoreFn();
     const result = restore({ packageType: pkgType, remainingMinutes: 120 }, booking({ packageType: bookingType }));

@@ -1,3 +1,5 @@
+import { FINAL_ROOM_PASS } from './_lib/final-room-pass.js';
+
 // ════════════════════════════════════════════════════════════════════
 // POST /api/slip-verify — Phase 1A slip pre-check (Auto Verify Slip)
 // ════════════════════════════════════════════════════════════════════
@@ -493,6 +495,8 @@ async function handleSubmitPassSlip(req, res, body, db) {
       t.update(ref, {
         status: 'pending_review', paymentStatus: 'pending_review',
         slipUrl, slipUploadedAt: FieldValue.serverTimestamp(),
+        ...(p.packageType === FINAL_ROOM_PASS.packageType && !p.firstPaymentSubmittedAt
+          ? { firstPaymentSubmittedAt: FieldValue.serverTimestamp() } : {}),
         slipSubmittedVia: 'server',
         updatedAt: FieldValue.serverTimestamp(),
       });

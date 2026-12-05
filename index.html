@@ -2048,7 +2048,8 @@ async function initLiff() {
 }
 
 // ── ELIGIBILITY ─────────────────────────────────────────────────
-const ROOM_PASS_TYPES = ["ultra_starter_3", "ultra_pass_10", "ultra_pass_20", "ultra_10", "ultra_20"];
+const FINAL_ROOM_PASS_TYPE = "ultra_final_5";
+const ROOM_PASS_TYPES = [FINAL_ROOM_PASS_TYPE, "ultra_starter_3", "ultra_pass_10", "ultra_pass_20", "ultra_10", "ultra_20"];
 // Event passes are NOT room/ultra passes — kept separate so they keep their
 // own Mon-Fri + holiday restrictions (do NOT add to ROOM_PASS_TYPES).
 const EVENT_PASS_TYPES = ["monstr_event_pass"];
@@ -2099,6 +2100,7 @@ async function checkEligibility() {
       roomPkgs.sort((a, b) => a.validUntilDate - b.validUntilDate);
       state.eligibility.hasUltra = true;
       state.eligibility.ultraPkg = roomPkgs[0];
+      state.eligibility.coachRoomPkg = roomPkgs.find(p => p.packageType !== FINAL_ROOM_PASS_TYPE) || null;
     }
     if (offpeakPkgs.length > 0) {
       offpeakPkgs.sort((a, b) => a.validUntilDate - b.validUntilDate);
@@ -3114,7 +3116,7 @@ function resetCoachAddonV2Selection(){
 }
 
 function coachAddonV2Package(mode){
-  if(mode==="ultra_pass") return state.eligibility.ultraPkg;
+  if(mode==="ultra_pass") return state.eligibility.coachRoomPkg;
   if(mode==="coaching_package") return state.eligibility.beginnerCoachingPkg;
   return null;
 }
@@ -3136,7 +3138,7 @@ function renderCoachAddonV2(){
   if(!ca.active) return;
 
   const need=state.durationMinutes||60;
-  const ultra=state.eligibility.ultraPkg;
+  const ultra=coachAddonV2Package("ultra_pass");
   const beginner=state.eligibility.beginnerCoachingPkg;
   const ultraReady=!!ultra&&(Number(ultra.remainingMinutes)||0)>=need;
   const beginnerReady=!!beginner&&(Number(beginner.remainingMinutes)||0)>=need;
@@ -3665,6 +3667,9 @@ function showPaymentPanel(code, amount, expiresAt, dateLabel, detailsLabel, isLa
         const amt = Number(bData.qrAmount ?? bData.price ?? 0);
         qrUrl = ({ 300:"/payment-qr-voucher-300.png", 320:"/payment-qr-morning-320.png", 330:"/payment-qr-morning-330.png", 350:"/payment-qr.png" })[amt] || null;
       }
+    } else if (state.paymentMode === "pass") {
+      // Pass purchases use an amount-locked dynamic QR on the main account.
+      qrUrl = null;
     } else {
       if (isLateNightBooking) {
         qrUrl = "";
@@ -4274,16 +4279,13 @@ window.openBookingView=openBookingView;
 // admin.html → "Add Pass". Do not re-add a window.openBuyPassView reference until
 // the buy-pass view actually exists in this file.
 
-// ── PASS SELF-PURCHASE (Stage D — feature-flagged OFF by default) ────
+// ── PASS SELF-PURCHASE ────
 // Catalog + price come from the server (pass_catalog / create_pass_purchase).
 // Payment, slip upload, pre-check, and admin approval reuse the existing
 // pass_purchases machinery — a pass is issued ONLY after admin approval.
 let pbCatalog=[], pbSel=null, pbBusy=false;
 const PB_DESC={
-  ultra_starter_3:"3 ชั่วโมง (180 นาที) · ใช้ได้ 30 วัน · เฉลี่ย ฿333/ชม.",
-  ultra_pass_10:"10 ชั่วโมง (600 นาที) · ใช้ได้ 90 วัน · เฉลี่ย ฿310/ชม.",
-  ultra_pass_20:"20 ชั่วโมง (1,200 นาที) · ใช้ได้ 180 วัน · เฉลี่ย ฿295/ชม.",
-  offpeak:"16 ชั่วโมง ใน 30 วัน · จ.–ศ. 09:00–15:00 · สูงสุด 4 ชม./สัปดาห์",
+  [FINAL_ROOM_PASS_TYPE]:"ซื้อถึง 31 ธ.ค. 69 · ใช้ได้ 1 เดือนนับจากวันที่ส่งสลิปครั้งแรก · วันเล่นสุดท้าย 31 ม.ค. 70",
 };
 
 async function initPassSelfPurchase(){
@@ -4334,12 +4336,13 @@ $("pbConfirmBtn").addEventListener("click", async()=>{
   pbBusy=true;
   const btn=$("pbConfirmBtn"); btn.disabled=true; btn.textContent="กำลังสร้างรายการ...";
   try{
+    const idToken=await protectedIdToken();
     const r=await courtFetch("/api/booking",{method:"POST",headers:{"Content-Type":"application/json"},
       body:JSON.stringify({
         action:"create_pass_purchase",
         packageType:pbSel.packageType,
         customerName:name, customerPhone:phone,
-        lineUserId:state.lineProfile.userId,
+        idToken,
         lineDisplayName:state.lineProfile.displayName||"",
       })});
     const d=await r.json().catch(()=>null);
